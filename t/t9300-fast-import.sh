@@ -2337,7 +2337,8 @@ test_expect_success 'R: only one import-marks feature allowed per stream' '
 
 test_expect_success 'R: export-marks feature forbidden by default' '
 	echo "feature export-marks=git.marks" >input &&
-	test_must_fail git fast-import <input
+	test_must_fail git fast-import <input 2>err &&
+	test_grep "feature .export-marks. forbidden" err
 '
 
 test_expect_success 'R: export-marks feature results in a marks file being created' '
