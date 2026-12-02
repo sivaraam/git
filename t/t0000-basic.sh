@@ -749,7 +749,7 @@ test_expect_success 'subtest: lazy prereqs do not turn off tracing' '
 test_expect_success 'subtest: EXPENSIVE lock of a dead holder is taken over' '
 	write_sub_test_lib_test expensive-lock-dead <<-\EOF &&
 	test_expect_success EXPENSIVE "holds the lock" "
-		echo $$ >expect &&
+		expensive_lock_id_of_ $$ >expect &&
 		test_cmp expect \"$TEST_RESULTS_DIR/expensive.lock\"
 	"
 	test_done
@@ -788,6 +788,66 @@ test_expect_success 'subtest: EXPENSIVE lock carrying our own PID is taken over'
 	> # removing stale EXPENSIVE lock left by PID $pid
 	EOF_ERR
 	test_path_is_missing expensive-lock-own-pid/test-results/expensive.lock
+'
+
+test_lazy_prereq PROC_START_TIME '
+	test -n "$(proc_start_time_ $$)"
+'
+
+test_expect_success PROC_START_TIME 'subtest: EXPENSIVE lock whose PID was reused is taken over' '
+	write_sub_test_lib_test expensive-lock-reused <<-\EOF &&
+	test_expect_success EXPENSIVE "takes the lock" "true"
+	test_done
+	EOF
+	pid=$(sleep 600 >/dev/null 2>&1 & echo $!) &&
+	test_when_finished "kill $pid" &&
+	mkdir expensive-lock-reused/test-results &&
+	# What a dead holder leaves behind once its PID is given to the
+	# sleep: that PID with the start time of a different process.
+	echo "$pid $(proc_start_time_ $$)" >expensive-lock-reused/test-results/expensive.lock &&
+	run_sub_test_lib_test expensive-lock-reused --long &&
+	check_sub_test_lib_test_err expensive-lock-reused \
+		<<-\EOF_OUT 3<<-EOF_ERR &&
+	> ok 1 - takes the lock
+	> # passed all 1 test(s)
+	> 1..1
+	EOF_OUT
+	> # removing stale EXPENSIVE lock left by PID $pid
+	EOF_ERR
+	test_path_is_missing expensive-lock-reused/test-results/expensive.lock
+'
+
+test_expect_success 'subtest: EXPENSIVE lock of a live holder is waited for' '
+	write_sub_test_lib_test expensive-lock-live <<-\EOF &&
+	test_expect_success EXPENSIVE "takes the lock" "true"
+	test_done
+	EOF
+	# The holder exits once the subtest says it is waiting for it, or
+	# after a minute so that a waiter that does not wait fails the test
+	# instead of hanging it.
+	write_script holder <<-\EOF &&
+	i=0
+	while test $i -lt 60 && ! grep -q "waiting for EXPENSIVE lock" "$1/err" 2>/dev/null
+	do
+		sleep 1
+		i=$((i + 1))
+	done
+	EOF
+	pid=$(./holder expensive-lock-live >/dev/null 2>&1 & echo $!) &&
+	test_when_finished "kill $pid 2>/dev/null || :" &&
+	mkdir expensive-lock-live/test-results &&
+	expensive_lock_id_of_ $pid >expensive-lock-live/test-results/expensive.lock &&
+	run_sub_test_lib_test expensive-lock-live --long &&
+	check_sub_test_lib_test_err expensive-lock-live \
+		<<-\EOF_OUT 3<<-EOF_ERR &&
+	> ok 1 - takes the lock
+	> # passed all 1 test(s)
+	> 1..1
+	EOF_OUT
+	> # waiting for EXPENSIVE lock held by PID $pid
+	> # removing stale EXPENSIVE lock left by PID $pid
+	EOF_ERR
+	test_path_is_missing expensive-lock-live/test-results/expensive.lock
 '
 
 test_expect_success 'subtest: EXPENSIVE lock is released when exiting mid-test' '

@@ -790,7 +790,7 @@ remove_expensive_lock_owned_by_ () {
 # up here as we refer to it in die().
 release_expensive_lock_ () {
 	test -n "$have_expensive_lock_" || return 0
-	remove_expensive_lock_owned_by_ $$
+	remove_expensive_lock_owned_by_ "$expensive_lock_id_"
 	have_expensive_lock_=
 }
 
@@ -1114,6 +1114,27 @@ fail_117 () {
 # this TEST_OUTPUT_DIRECTORY.
 expensive_lock_="$TEST_RESULTS_DIR/expensive.lock"
 have_expensive_lock_=
+expensive_lock_id_=
+
+# Print the start time of process $1, or nothing if it is gone or we
+# cannot tell. Strip up to the last ")" of /proc/$1/stat first, as
+# the command name in it may contain spaces.
+proc_start_time_ () {
+	if test -r "/proc/$1/stat"
+	then
+		sed -n 's/.*) //p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20
+	else
+		ps -o lstart= -p "$1" 2>/dev/null
+	fi
+}
+
+# Identify process $1 by its PID and start time, so that a lock left
+# by a dead holder is not mistaken for one held by an unrelated
+# process that was later given the same PID. Where the start time
+# cannot be found this is just the PID.
+expensive_lock_id_of_ () {
+	echo "$1 $(proc_start_time_ "$1")"
+}
 
 expensive_lock_unavailable_ () {
 	echo >&2 "# cannot take the EXPENSIVE lock, running anyway"
@@ -1121,17 +1142,18 @@ expensive_lock_unavailable_ () {
 }
 
 acquire_expensive_lock_ () {
-	local owner waited= tmp="$expensive_lock_.$$" misses=0
+	local owner owner_pid waited= tmp="$expensive_lock_.$$" misses=0
 
 	mkdir -p "$TEST_RESULTS_DIR" ||
 	{ expensive_lock_unavailable_; return 0; }
 
-	# The lock is a hard link to a file that already holds our PID, so
+	# The lock is a hard link to a file that already identifies us, so
 	# it never exists without its owner recorded in it. Remove any
 	# $tmp left by a dead process with our PID first: it may still be
 	# linked to that process's lock, which writing to it would empty.
 	rm -f "$tmp"
-	echo $$ >"$tmp" ||
+	expensive_lock_id_=$(expensive_lock_id_of_ $$) &&
+	echo "$expensive_lock_id_" >"$tmp" ||
 	{ expensive_lock_unavailable_; return 0; }
 
 	while ! ln "$tmp" "$expensive_lock_" 2>/dev/null
@@ -1151,10 +1173,15 @@ acquire_expensive_lock_ () {
 		misses=0
 
 		owner=$(cat "$expensive_lock_" 2>/dev/null)
+		owner_pid=${owner%% *}
 		# A lock carrying our own PID was left by a dead holder whose
-		# PID we were given again; we know we do not hold it.
-		if test -n "$owner" &&
-		   { test "$owner" = $$ || ! kill -0 "$owner" 2>/dev/null; }
+		# PID we were given again; we know we do not hold it. One
+		# whose PID is alive but started at another time was left by
+		# a dead holder whose PID some other process was given.
+		if test -n "$owner_pid" &&
+		   { test "$owner_pid" = $$ ||
+		     ! kill -0 "$owner_pid" 2>/dev/null ||
+		     test "$(expensive_lock_id_of_ "$owner_pid")" != "$owner"; }
 		then
 			# The holder was killed without releasing the lock.
 			#
@@ -1165,14 +1192,14 @@ acquire_expensive_lock_ () {
 			# both get past this check and run together.
 			if remove_expensive_lock_owned_by_ "$owner"
 			then
-				echo >&2 "# removing stale EXPENSIVE lock left by PID $owner"
+				echo >&2 "# removing stale EXPENSIVE lock left by PID $owner_pid"
 			fi
 			continue
 		fi
 
 		if test -z "$waited"
 		then
-			echo >&2 "# waiting for EXPENSIVE lock held by PID $owner"
+			echo >&2 "# waiting for EXPENSIVE lock held by PID $owner_pid"
 			waited=t
 		fi
 
